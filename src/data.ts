@@ -15,6 +15,7 @@ import {
 import { db } from './firebase'
 import type { BinderNode, ContentDoc, DayStat, NodeType, Project, Snapshot } from './types'
 import { DEFAULT_LABELS, today } from './types'
+import { TEMPLATES, type TNode } from './templates'
 
 /*
  * Datenmodell in Firestore:
@@ -97,7 +98,7 @@ function newNode(type: NodeType, title: string, parentId: string | null, order: 
   return { type, title, parentId, order, synopsis: '', wordCount: 0, trashed: false, updatedAt: Date.now() }
 }
 
-export function createProject(uid: string, title: string): string {
+export function createProject(uid: string, title: string, templateId = 'blank'): string {
   const now = Date.now()
   const pref = doc(projectsCol(uid))
   const batch = writeBatch(db)
@@ -110,18 +111,24 @@ export function createProject(uid: string, title: string): string {
     updatedAt: now,
   })
 
-  // Startstruktur: Manuskript > Kapitel 1 > Szene 1, dazu Recherche-Ordner
-  const mk = (type: NodeType, title: string, parentId: string | null, order: number) => {
+  const mk = (type: NodeType, title: string, parentId: string | null, order: number, synopsis = '') => {
     const ref = doc(nodesCol(uid, pref.id))
-    batch.set(ref, newNode(type, title, parentId, order))
+    batch.set(ref, { ...newNode(type, title, parentId, order), synopsis })
     return ref.id
   }
-  const manuscript = mk('folder', 'Manuskript', null, 0)
-  const chapter = mk('folder', 'Kapitel 1', manuscript, 0)
-  mk('text', 'Szene 1', chapter, 0)
+  const build = (items: TNode[], parentId: string) =>
+    items.forEach((t, i) => {
+      const id = mk(t.type ?? 'folder', t.title, parentId, i, t.synopsis)
+      if (t.children) build(t.children, id)
+    })
+
+  // Startstruktur: Manuskript (nach Vorlage) plus Recherche-Ordner
+  const template = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0]
+  build(template.manuscript, mk('folder', 'Manuskript', null, 0))
   mk('folder', 'Figuren', null, 1)
   mk('folder', 'Orte', null, 2)
-  mk('folder', 'Notizen', null, 3)
+  mk('folder', 'Weltenbau', null, 3)
+  mk('folder', 'Notizen', null, 4)
 
   track(batch.commit())
   return pref.id
@@ -267,8 +274,76 @@ export function createSnapshot(
   track(batch.commit())
 }
 
+const AUTO_KEEP = 10
+
+/**
+ * Automatischer Schnappschuss: höchstens einer pro Szene und Tag.
+ * Von den automatischen werden nur die letzten 10 je Szene behalten.
+ */
+export async function ensureDailySnapshot(uid: string, pid: string, nodeId: string, html: string, wordCount: number) {
+  try {
+    const snap = await getDocs(query(snapshotsCol(uid, pid), where('nodeId', '==', nodeId)))
+    const autos = snap.docs
+      .map((d) => ({ ref: d.ref, ...(d.data() as Omit<Snapshot, 'id'>) }))
+      .filter((s) => s.auto)
+      .sort((a, b) => b.createdAt - a.createdAt)
+    if (autos.some((s) => today(new Date(s.createdAt)) === today())) return
+    const now = Date.now()
+    const ops: Op[] = [
+      {
+        ref: doc(snapshotsCol(uid, pid)),
+        data: {
+          nodeId,
+          title: `Automatisch – ${new Date(now).toLocaleDateString('de-DE', { dateStyle: 'medium' })}`,
+          html,
+          wordCount,
+          createdAt: now,
+          auto: true,
+        },
+      },
+    ]
+    autos.slice(AUTO_KEEP - 1).forEach((s) => ops.push({ ref: s.ref }))
+    commitOps(ops)
+  } catch (e) {
+    console.warn('Automatischer Schnappschuss fehlgeschlagen', e)
+  }
+}
+
 export function deleteSnapshot(uid: string, pid: string, id: string) {
   commitOps([{ ref: doc(snapshotsCol(uid, pid), id) }])
+}
+
+/** Alle Inhalte eines Projekts (für Suche, Export, Erwähnungen, Lesemodus) */
+export async function loadAllContents(uid: string, pid: string): Promise<Map<string, ContentDoc>> {
+  const snap = await getDocs(contentsCol(uid, pid))
+  return new Map(
+    snap.docs.map((d) => {
+      const x = d.data()
+      return [d.id, { html: (x.html as string) ?? '', fields: x.fields, image: x.image }]
+    }),
+  )
+}
+
+/** Mehrere Inhalte auf einmal schreiben (Suchen & Ersetzen) – zählt nicht in der Statistik */
+export function saveContentsBulk(
+  uid: string,
+  pid: string,
+  items: { id: string; html?: string; fields?: Record<string, string>; wordCount?: number }[],
+) {
+  const now = Date.now()
+  for (let i = 0; i < items.length; i += 150) {
+    const batch = writeBatch(db)
+    for (const it of items.slice(i, i + 150)) {
+      const c: Record<string, unknown> = { updatedAt: now }
+      if (it.html !== undefined) c.html = it.html
+      if (it.fields !== undefined) c.fields = it.fields
+      batch.set(doc(contentsCol(uid, pid), it.id), c, { merge: true })
+      const n: Record<string, unknown> = { updatedAt: now }
+      if (it.wordCount !== undefined) n.wordCount = it.wordCount
+      batch.update(doc(nodesCol(uid, pid), it.id), n)
+    }
+    track(batch.commit())
+  }
 }
 
 // ---------- Statistik ----------

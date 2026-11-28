@@ -10,13 +10,13 @@ interface Props {
   characters: BinderNode[]
   /** kompakt = ohne Beschriftungen (für Tabellen) */
   compact?: boolean
-  only?: ('status' | 'label' | 'pov')[]
+  only?: ('status' | 'label' | 'pov' | 'date')[]
 }
 
 /** Status-, Label- und POV-Auswahl für einen Binder-Eintrag */
 export default function MetaFields({ uid, pid, node, labels, characters, compact, only }: Props) {
   const set = (data: Partial<BinderNode>) => updateNodes(uid, pid, [{ id: node.id, data }])
-  const show = (k: 'status' | 'label' | 'pov') => !only || only.includes(k)
+  const show = (k: 'status' | 'label' | 'pov' | 'date') => !only || only.includes(k)
   const label = labels.find((l) => l.id === node.label)
 
   const wrap = (title: string, el: React.ReactNode) =>
@@ -68,6 +68,21 @@ export default function MetaFields({ uid, pid, node, labels, characters, compact
               </option>
             ))}
           </select>,
+        )}
+      {show('date') &&
+        wrap(
+          'Zeitpunkt',
+          <input
+            className="date-input"
+            key={node.id + (node.storyDate ?? '')}
+            defaultValue={node.storyDate ?? ''}
+            placeholder="z. B. 1912-04-14 oder Tag 3"
+            title="Zeitpunkt in der Geschichte – für die Zeitleiste. Tipp: JJJJ-MM-TT oder „Tag 1“, „Tag 2“ … sortieren sich richtig."
+            onBlur={(e) => {
+              const v = e.target.value.trim()
+              if (v !== (node.storyDate ?? '')) set({ storyDate: v })
+            }}
+          />,
         )}
     </>
   )

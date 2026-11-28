@@ -12,6 +12,8 @@ import {
 } from '../data'
 import type { Project } from '../types'
 import SyncBadge from './SyncBadge'
+import NewProjectDialog from './NewProjectDialog'
+import SettingsDialog from './SettingsDialog'
 
 interface Props {
   user: User
@@ -21,14 +23,10 @@ interface Props {
 export default function ProjectList({ user, onOpen }: Props) {
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [showNew, setShowNew] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   useEffect(() => watchProjects(user.uid, setProjects), [user.uid])
-
-  const create = () => {
-    const title = prompt('Titel des neuen Projekts:', 'Mein Roman')
-    if (!title?.trim()) return
-    createProject(user.uid, title.trim())
-  }
 
   const rename = (p: Project) => {
     const title = prompt('Neuer Titel:', p.title)
@@ -80,6 +78,9 @@ export default function ProjectList({ user, onOpen }: Props) {
         <span className="grow" />
         <SyncBadge />
         <span className="muted user">{user.displayName ?? user.email}</span>
+        <button className="ghost" onClick={() => setShowSettings(true)} title="Darstellung">
+          ⚙︎
+        </button>
         <button className="ghost" onClick={() => signOut(auth)}>
           Abmelden
         </button>
@@ -91,7 +92,7 @@ export default function ProjectList({ user, onOpen }: Props) {
             <button onClick={() => fileRef.current?.click()} title="Backup-Datei (.json) als neues Projekt einspielen">
               Backup einspielen
             </button>
-            <button className="primary" onClick={create}>
+            <button className="primary" onClick={() => setShowNew(true)}>
               ＋ Neues Projekt
             </button>
           </div>
@@ -132,6 +133,10 @@ export default function ProjectList({ user, onOpen }: Props) {
           ))}
         </div>
       </main>
+      {showNew && (
+        <NewProjectDialog onCreate={(t, tpl) => createProject(user.uid, t, tpl)} onClose={() => setShowNew(false)} />
+      )}
+      {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
     </div>
   )
 }

@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { EditorContent, useEditor, useEditorState, type Editor as TEditor } from '@tiptap/react'
-import StarterKit from '@tiptap/starter-kit'
-import Placeholder from '@tiptap/extension-placeholder'
-import CharacterCount from '@tiptap/extension-character-count'
-import Typography from '@tiptap/extension-typography'
+import { EditorContent, useEditorState, type Editor as TEditor } from '@tiptap/react'
 import type { BinderNode, Label } from '../types'
-import { loadContent, saveContent, updateNodes } from '../data'
+import { updateNodes } from '../data'
+import { useNodeEditor } from '../editor/useNodeEditor'
+import { addComment } from '../editor/comment'
+import { styleKey } from '../editor/styleCheck'
+import { pageInfo } from '../textStats'
+import { setSettings, useSettings } from '../settings'
 import MetaFields from './MetaFields'
 import SnapshotPanel from './SnapshotPanel'
+import CommentsPanel from './CommentsPanel'
 
 interface Props {
   uid: string
@@ -19,66 +21,14 @@ interface Props {
   onToggleFocus: () => void
 }
 
-const SAVE_DELAY = 800
+type Panel = 'snaps' | 'comments' | null
 
 export default function Editor({ uid, pid, node, labels, characters, focusMode, onToggleFocus }: Props) {
-  const [loading, setLoading] = useState(true)
+  const { editor, loading, startWords, replaceContent } = useNodeEditor(uid, pid, node.id, { autofocus: true })
+  const settings = useSettings()
   const [showDetails, setShowDetails] = useState(() => localStorage.getItem('show-details') === '1')
-  const [showSnaps, setShowSnaps] = useState(false)
-  const currentId = useRef<string | null>(null)
-  const saveTimer = useRef<number | undefined>(undefined)
-  const dirty = useRef(false)
-  const startWords = useRef(0)
-  /** Wortzahl beim letzten Speichern – für die Tagesstatistik */
-  const savedWords = useRef(0)
-
-  const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-      Placeholder.configure({ placeholder: 'Schreib los …' }),
-      CharacterCount,
-      // Deutsche Anführungszeichen „…“ und ‚…‘
-      Typography.configure({
-        openDoubleQuote: '„',
-        closeDoubleQuote: '“',
-        openSingleQuote: '‚',
-        closeSingleQuote: '‘',
-      }),
-    ],
-    editable: false,
-    editorProps: { attributes: { class: 'prose', spellcheck: 'true', lang: 'de' } },
-    onUpdate: () => {
-      dirty.current = true
-      window.clearTimeout(saveTimer.current)
-      saveTimer.current = window.setTimeout(flush, SAVE_DELAY)
-    },
-  })
-
-  // Refs, damit die (einmalig registrierten) Callbacks immer aktuelle Werte sehen
-  const ctx = useRef({ editor, uid, pid })
-  ctx.current = { editor, uid, pid }
-
-  function flush() {
-    window.clearTimeout(saveTimer.current)
-    const { editor: ed, uid: u, pid: p } = ctx.current
-    if (!ed || !dirty.current || !currentId.current) return
-    dirty.current = false
-    const words = ed.storage.characterCount.words()
-    saveContent(u, p, currentId.current, ed.getHTML(), words, words - savedWords.current)
-    savedWords.current = words
-  }
-
-  const restoreSnapshot = (html: string) => {
-    if (!editor || !currentId.current) return
-    window.clearTimeout(saveTimer.current)
-    dirty.current = false
-    editor.commands.setContent(html, { emitUpdate: false })
-    const words = editor.storage.characterCount.words()
-    // Wiederherstellen zählt nicht als Schreiben → keine Statistik-Änderung
-    saveContent(uid, pid, currentId.current, html, words, 0)
-    savedWords.current = words
-    startWords.current = words
-  }
+  const [panel, setPanel] = useState<Panel>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
 
   const toggleDetails = () => {
     setShowDetails(!showDetails)
@@ -88,56 +38,36 @@ export default function Editor({ uid, pid, node, labels, characters, focusMode, 
       /* egal */
     }
   }
+  const togglePanel = (p: Panel) => setPanel(panel === p ? null : p)
 
-  // Inhalt laden, wenn sich der ausgewählte Text ändert
+  // Schreibmaschinen-Modus: aktuelle Zeile bleibt in der Bildschirmmitte
   useEffect(() => {
-    if (!editor) return
-    let cancelled = false
-    flush()
-    currentId.current = null
-    setLoading(true)
-    editor.setEditable(false)
-    loadContent(uid, pid, node.id)
-      .then((c) => c.html)
-      .catch((e) => {
-        console.error(e)
-        return ''
-      })
-      .then((html) => {
-        if (cancelled) return
-        editor.commands.setContent(html || '', { emitUpdate: false })
-        currentId.current = node.id
-        startWords.current = editor.storage.characterCount.words()
-        savedWords.current = startWords.current
-        editor.setEditable(true)
-        setLoading(false)
-        // Nicht fokussieren, wenn gerade ein Eingabefeld (z. B. Umbenennen) aktiv ist
-        const a = document.activeElement
-        if (!(a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement)) editor.commands.focus('end')
-      })
-    return () => {
-      cancelled = true
+    if (!editor || !settings.typewriter) return
+    const center = () => {
+      const box = scrollRef.current
+      if (!box || !editor.isFocused) return
+      const { top } = editor.view.coordsAtPos(editor.state.selection.head)
+      const r = box.getBoundingClientRect()
+      box.scrollBy({ top: top - (r.top + r.height * 0.45), behavior: 'smooth' })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, node.id, uid, pid])
-
-  // Beim Verlassen / Schließen sichern
-  useEffect(() => {
-    const h = () => flush()
-    window.addEventListener('pagehide', h)
-    document.addEventListener('visibilitychange', h)
+    editor.on('selectionUpdate', center)
+    editor.on('focus', center)
     return () => {
-      window.removeEventListener('pagehide', h)
-      document.removeEventListener('visibilitychange', h)
-      flush()
+      editor.off('selectionUpdate', center)
+      editor.off('focus', center)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor])
+  }, [editor, settings.typewriter])
 
-  const words = useEditorState({
+  const st = useEditorState({
     editor,
-    selector: ({ editor }) => (editor ? editor.storage.characterCount.words() : 0),
+    selector: ({ editor: e }) => {
+      if (!e) return { words: 0, style: null }
+      const ps = styleKey.getState(e.state)
+      return { words: e.storage.characterCount.words() as number, style: ps?.on ? ps.counts : null }
+    },
   })
+  const words = st?.words ?? 0
+  const pages = pageInfo(words)
 
   return (
     <div className="editor-row">
@@ -162,13 +92,20 @@ export default function Editor({ uid, pid, node, labels, characters, focusMode, 
           <button
             className={`ghost small${showDetails ? ' active' : ''}`}
             onClick={toggleDetails}
-            title="Synopsis, Status, Label und POV"
+            title="Synopsis, Status, Label, POV und Zeitpunkt"
           >
             Details
           </button>
           <button
-            className={`ghost small${showSnaps ? ' active' : ''}`}
-            onClick={() => setShowSnaps(!showSnaps)}
+            className={`ghost small${panel === 'comments' ? ' active' : ''}`}
+            onClick={() => togglePanel('comments')}
+            title="Kommentare"
+          >
+            💬
+          </button>
+          <button
+            className={`ghost small${panel === 'snaps' ? ' active' : ''}`}
+            onClick={() => togglePanel('snaps')}
             title="Schnappschüsse"
           >
             📸
@@ -192,9 +129,32 @@ export default function Editor({ uid, pid, node, labels, characters, focusMode, 
           </div>
         )}
 
-        {editor && <Toolbar editor={editor} focusMode={focusMode} onToggleFocus={onToggleFocus} />}
+        {editor && (
+          <Toolbar
+            editor={editor}
+            focusMode={focusMode}
+            onToggleFocus={onToggleFocus}
+            typewriter={settings.typewriter}
+            styleOn={!!st?.style}
+            onComment={() => {
+              if (editor.state.selection.empty) {
+                alert('Markiere zuerst die Textstelle, die du kommentieren möchtest.')
+                return
+              }
+              const text = prompt('Kommentar:')
+              if (text?.trim()) {
+                addComment(editor, text.trim())
+                setPanel('comments')
+              }
+            }}
+          />
+        )}
 
-        <div className="editor-scroll" onClick={() => editor?.commands.focus()}>
+        <div
+          ref={scrollRef}
+          className={`editor-scroll${settings.typewriter ? ' typewriter' : ''}`}
+          onClick={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}
+        >
           {loading && <div className="muted center">Lade …</div>}
           <EditorContent editor={editor} className="editor-content" />
         </div>
@@ -208,17 +168,32 @@ export default function Editor({ uid, pid, node, labels, characters, focusMode, 
               {(words - startWords.current).toLocaleString('de-DE')}
             </span>
           )}
+          <span className="muted foot-extra">
+            {' '}
+            · {pages.norm.toLocaleString('de-DE')} Normseiten · Lesezeit {pages.reading}
+          </span>
+          {st?.style && (
+            <span className="style-summary">
+              <span className="sc-filler">{st.style.filler} Füllwörter</span>
+              <span className="sc-long">{st.style.long} lange Sätze</span>
+              <span className="sc-repeat">{st.style.repeat} Wiederholungen</span>
+              <span className="sc-passive">{st.style.passive}× Passiv?</span>
+            </span>
+          )}
         </div>
       </div>
-      {showSnaps && editor && !focusMode && (
+      {panel === 'snaps' && editor && !focusMode && (
         <SnapshotPanel
           uid={uid}
           pid={pid}
           node={node}
           editor={editor}
-          onRestore={restoreSnapshot}
-          onClose={() => setShowSnaps(false)}
+          onRestore={replaceContent}
+          onClose={() => setPanel(null)}
         />
+      )}
+      {panel === 'comments' && editor && !focusMode && (
+        <CommentsPanel editor={editor} onClose={() => setPanel(null)} />
       )}
     </div>
   )
@@ -228,10 +203,16 @@ function Toolbar({
   editor,
   focusMode,
   onToggleFocus,
+  typewriter,
+  styleOn,
+  onComment,
 }: {
   editor: TEditor
   focusMode: boolean
   onToggleFocus: () => void
+  typewriter: boolean
+  styleOn: boolean
+  onComment: () => void
 }) {
   const s = useEditorState({
     editor,
@@ -268,7 +249,21 @@ function Toolbar({
       <B on={s.ul} label="•" title="Aufzählung" run={() => c().toggleBulletList().run()} />
       <B on={s.ol} label="1." title="Nummerierte Liste" run={() => c().toggleOrderedList().run()} />
       <B label="⁂" title="Szenentrenner" run={() => c().setHorizontalRule().run()} />
+      <span className="sep" />
+      <B label="💬" title="Kommentar zur Markierung" run={onComment} />
+      <B
+        on={styleOn}
+        label="Stil"
+        title="Stil prüfen: Füllwörter, lange Sätze, Wiederholungen, Passiv"
+        run={() => editor.view.dispatch(editor.state.tr.setMeta(styleKey, !styleOn))}
+      />
       <span className="grow" />
+      <B
+        on={typewriter}
+        label="⌨"
+        title="Schreibmaschinen-Modus: aktuelle Zeile bleibt in der Mitte"
+        run={() => setSettings({ typewriter: !typewriter })}
+      />
       <B on={focusMode} label="◎" title="Fokus-Modus" run={onToggleFocus} />
     </div>
   )

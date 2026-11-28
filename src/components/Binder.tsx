@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { BinderNode, Label, NodeType } from '../types'
-import { NODE_DEFAULT_TITLES, NODE_ICONS } from '../types'
+import { HOME_FOLDER, NODE_DEFAULT_TITLES, NODE_ICONS, NODE_TYPE_NAMES } from '../types'
 import { addNode, deleteNodesForever, updateNodes } from '../data'
 import {
   childrenOf,
@@ -20,11 +20,12 @@ interface Props {
   selectedId: string | null
   labels: Label[]
   onSelect: (id: string) => void
+  onSplit: (id: string) => void
 }
 
 type DropPos = 'before' | 'inside' | 'after'
 
-export default function Binder({ uid, pid, nodes, selectedId, labels, onSelect }: Props) {
+export default function Binder({ uid, pid, nodes, selectedId, labels, onSelect, onSplit }: Props) {
   const storageKey = `binder-collapsed-${pid}`
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
     try {
@@ -73,11 +74,10 @@ export default function Binder({ uid, pid, nodes, selectedId, labels, onSelect }
   /** Neuer Eintrag relativ zur Auswahl: in Ordner hinein, sonst direkt dahinter */
   const createNearSelection = (type: NodeType) => {
     const sel = nodes.find((n) => n.id === selectedId && !n.trashed)
-    // Figuren und Orte landen automatisch im passenden Ordner (falls vorhanden)
-    if ((type === 'character' || type === 'place') && sel?.type !== 'folder') {
-      const target = childrenOf(nodes, null).find(
-        (n) => n.type === 'folder' && n.title === (type === 'character' ? 'Figuren' : 'Orte'),
-      )
+    // Figuren, Orte & Weltenbau landen automatisch im passenden Ordner (falls vorhanden)
+    const home = HOME_FOLDER[type]
+    if (home && sel?.type !== 'folder') {
+      const target = childrenOf(nodes, null).find((n) => n.type === 'folder' && n.title === home)
       if (target) return create(type, target.id)
     }
     if (!sel) return create(type, null)
@@ -214,12 +214,14 @@ export default function Binder({ uid, pid, nodes, selectedId, labels, onSelect }
             onClose={() => setMenuId(null)}
             items={[
               ['Umbenennen', () => setEditingId(n.id)],
+              ['In geteilter Ansicht öffnen', () => onSplit(n.id)],
               ...(n.type === 'folder'
                 ? ([
                     ['Neue Szene hier drin', () => create('text', n.id)],
                     ['Neuer Ordner hier drin', () => create('folder', n.id)],
                     ['Neue Figur hier drin', () => create('character', n.id)],
                     ['Neuer Ort hier drin', () => create('place', n.id)],
+                    ['Neuer Weltenbau-Eintrag hier drin', () => create('term', n.id)],
                   ] as [string, () => void][])
                 : []),
               ['Nach oben', () => apply(moveUpDown(nodes, n.id, -1))],
@@ -269,12 +271,8 @@ export default function Binder({ uid, pid, nodes, selectedId, labels, onSelect }
       {showNew && (
         <NodeMenu
           onClose={() => setShowNew(false)}
-          items={(['text', 'folder', 'character', 'place'] as NodeType[]).map(
-            (t) =>
-              [
-                `${NODE_ICONS[t]} ${{ text: 'Szene', folder: 'Ordner', character: 'Figur', place: 'Ort' }[t]}`,
-                () => createNearSelection(t),
-              ] as [string, () => void],
+          items={(['text', 'folder', 'character', 'place', 'item', 'group', 'term'] as NodeType[]).map(
+            (t) => [`${NODE_ICONS[t]} ${NODE_TYPE_NAMES[t]}`, () => createNearSelection(t)] as [string, () => void],
           )}
           plain
         />

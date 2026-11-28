@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { BinderNode } from '../types'
-import { NODE_ICONS } from '../types'
-import { loadContent, saveSheet, updateNodes } from '../data'
+import { NODE_ICONS, isSheet, type SheetType } from '../types'
+import { loadAllContents, loadContent, saveSheet, updateNodes } from '../data'
 
 interface Props {
   uid: string
@@ -13,10 +13,17 @@ interface Props {
 
 type Field = { key: string; label: string; long?: boolean; placeholder?: string }
 
-export const SHEET_TEMPLATES: Record<'character' | 'place', Field[]> = {
+const ALIASES: Field = {
+  key: 'aliases',
+  label: 'Andere Namen',
+  placeholder: 'Spitznamen, Abkürzungen … durch Komma getrennt (für „Erwähnt in“)',
+}
+
+export const SHEET_TEMPLATES: Record<SheetType, Field[]> = {
   character: [
     { key: 'role', label: 'Rolle', placeholder: 'Protagonistin, Antagonist, Mentor …' },
     { key: 'age', label: 'Alter' },
+    ALIASES,
     { key: 'looks', label: 'Aussehen', long: true },
     { key: 'personality', label: 'Persönlichkeit', long: true },
     { key: 'goal', label: 'Ziel & Motivation', long: true, placeholder: 'Was will die Figur – und warum?' },
@@ -30,12 +37,51 @@ export const SHEET_TEMPLATES: Record<'character' | 'place', Field[]> = {
   place: [
     { key: 'kind', label: 'Art des Ortes', placeholder: 'Stadt, Haus, Wald, Raumschiff …' },
     { key: 'location', label: 'Lage' },
+    ALIASES,
     { key: 'description', label: 'Beschreibung', long: true },
     { key: 'senses', label: 'Sinneseindrücke', long: true, placeholder: 'Geräusche, Gerüche, Licht, Temperatur …' },
     { key: 'mood', label: 'Atmosphäre', long: true },
     { key: 'meaning', label: 'Bedeutung für die Geschichte', long: true },
     { key: 'notes', label: 'Notizen', long: true },
   ],
+  item: [
+    { key: 'kind', label: 'Art', placeholder: 'Waffe, Artefakt, Brief, Fahrzeug …' },
+    { key: 'owner', label: 'Besitzer:in' },
+    ALIASES,
+    { key: 'looks', label: 'Aussehen', long: true },
+    { key: 'origin', label: 'Herkunft', long: true },
+    { key: 'function', label: 'Fähigkeiten & Funktion', long: true },
+    { key: 'meaning', label: 'Bedeutung für die Geschichte', long: true },
+    { key: 'notes', label: 'Notizen', long: true },
+  ],
+  group: [
+    { key: 'kind', label: 'Art', placeholder: 'Familie, Orden, Firma, Staat, Bande …' },
+    { key: 'leader', label: 'Anführung' },
+    ALIASES,
+    { key: 'members', label: 'Mitglieder', long: true },
+    { key: 'goals', label: 'Ziele', long: true },
+    { key: 'values', label: 'Werte & Regeln', long: true },
+    { key: 'history', label: 'Geschichte', long: true },
+    { key: 'relations', label: 'Beziehungen zu anderen', long: true },
+    { key: 'notes', label: 'Notizen', long: true },
+  ],
+  term: [
+    { key: 'category', label: 'Kategorie', placeholder: 'Magie, Technik, Kultur, Sprache …' },
+    ALIASES,
+    { key: 'definition', label: 'Definition', long: true },
+    { key: 'rules', label: 'Regeln & Grenzen', long: true },
+    { key: 'origin', label: 'Herkunft', long: true },
+    { key: 'examples', label: 'Beispiele', long: true },
+    { key: 'notes', label: 'Notizen', long: true },
+  ],
+}
+
+const NAME_PLACEHOLDER: Record<SheetType, string> = {
+  character: 'Name',
+  place: 'Name des Ortes',
+  item: 'Name des Gegenstands',
+  group: 'Name der Organisation',
+  term: 'Begriff',
 }
 
 /** Bild verkleinern und als JPEG-data:-URL zurückgeben (passt bequem in Firestore) */
@@ -61,8 +107,9 @@ async function resizeImage(file: File, max = 600): Promise<string> {
 
 /** Figuren- bzw. Ortsbogen */
 export default function SheetEditor({ uid, pid, node, nodes, onOpen }: Props) {
-  const kind = node.type === 'place' ? 'place' : 'character'
+  const kind = (isSheet(node.type) ? node.type : 'character') as SheetType
   const template = SHEET_TEMPLATES[kind]
+  const [mentions, setMentions] = useState<{ node: BinderNode; count: number }[] | null>(null)
   const [fields, setFields] = useState<Record<string, string> | null>(null)
   const [image, setImage] = useState<string>('')
   const fileRef = useRef<HTMLInputElement>(null)
@@ -82,10 +129,38 @@ export default function SheetEditor({ uid, pid, node, nodes, onOpen }: Props) {
     }
   }, [uid, pid, node.id])
 
+  // „Erwähnt in“: Szenen, in denen Name oder ein anderer Name vorkommt
+  const aliasKey = fields?.aliases ?? ''
+  useEffect(() => {
+    let cancelled = false
+    const names = [node.title, ...aliasKey.split(',')].map((n) => n.trim()).filter((n) => n.length >= 2)
+    if (!names.length) return
+    const esc = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])(${esc.join('|')})(?![\\p{L}\\p{N}])`, 'giu')
+    loadAllContents(uid, pid).then((all) => {
+      if (cancelled) return
+      const out: { node: BinderNode; count: number }[] = []
+      for (const n of nodes) {
+        if (n.type !== 'text' || n.trashed) continue
+        const html = all.get(n.id)?.html
+        if (!html) continue
+        const text = new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
+        const count = text.match(re)?.length ?? 0
+        if (count) out.push({ node: n, count })
+      }
+      setMentions(out)
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, pid, node.id, node.title, aliasKey])
+
   const saveField = (key: string, value: string) => {
     if ((latest.current[key] ?? '') === value) return
     latest.current = { ...latest.current, [key]: value }
     saveSheet(uid, pid, node.id, { fields: latest.current })
+    if (key === 'aliases') setFields(latest.current)
   }
 
   const pickImage = async (f: File | undefined) => {
@@ -124,7 +199,7 @@ export default function SheetEditor({ uid, pid, node, nodes, onOpen }: Props) {
               className="doc-title"
               key={node.id + node.title}
               defaultValue={node.title}
-              placeholder={kind === 'character' ? 'Name' : 'Name des Ortes'}
+              placeholder={NAME_PLACEHOLDER[kind]}
               onBlur={(e) => {
                 const t = e.target.value.trim()
                 if (t && t !== node.title) updateNodes(uid, pid, [{ id: node.id, data: { title: t } }])
@@ -179,6 +254,28 @@ export default function SheetEditor({ uid, pid, node, nodes, onOpen }: Props) {
             ))}
           </div>
         )}
+
+        <div className="sheet-scenes">
+          <h3>Erwähnt in</h3>
+          {mentions === null ? (
+            <p className="muted small-text">Suche …</p>
+          ) : mentions.length === 0 ? (
+            <p className="muted small-text">
+              Noch in keiner Szene erwähnt. Gesucht wird nach dem Namen und den „anderen Namen“.
+            </p>
+          ) : (
+            <ul>
+              {mentions.map((m) => (
+                <li key={m.node.id}>
+                  <button className="link" onClick={() => onOpen(m.node.id)}>
+                    📄 {m.node.title}
+                  </button>{' '}
+                  <span className="muted small-text">{m.count}×</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         {kind === 'character' && (
           <div className="sheet-scenes">

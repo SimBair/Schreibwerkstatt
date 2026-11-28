@@ -4,6 +4,7 @@ import { childrenOf, wordsUnder } from '../tree'
 import Corkboard from './Corkboard'
 import Outliner from './Outliner'
 import LabelEditor from './LabelEditor'
+import Scrivenings from './Scrivenings'
 
 interface Props {
   uid: string
@@ -15,13 +16,13 @@ interface Props {
   onOpen: (id: string) => void
 }
 
+type View = 'cork' | 'outline' | 'read'
+
 export default function FolderView(props: Props) {
   const { folder, nodes } = props
-  const [view, setView] = useState<'cork' | 'outline'>(
-    () => (localStorage.getItem('folder-view') as 'cork' | 'outline') || 'cork',
-  )
+  const [view, setView] = useState<View>(() => (localStorage.getItem('folder-view') as View) || 'cork')
   const [editLabels, setEditLabels] = useState(false)
-  const choose = (v: 'cork' | 'outline') => {
+  const choose = (v: View) => {
     setView(v)
     try {
       localStorage.setItem('folder-view', v)
@@ -45,12 +46,17 @@ export default function FolderView(props: Props) {
           <button className={view === 'outline' ? 'active' : ''} onClick={() => choose('outline')}>
             Outliner
           </button>
+          <button className={view === 'read' ? 'active' : ''} onClick={() => choose('read')}>
+            Lesen
+          </button>
         </div>
         <button className="ghost small" onClick={() => setEditLabels(true)}>
           Labels …
         </button>
       </div>
-      {view === 'cork' ? <Corkboard {...props} /> : <Outliner {...props} />}
+      {view === 'cork' && <Corkboard {...props} />}
+      {view === 'outline' && <Outliner {...props} />}
+      {view === 'read' && <Scrivenings key={folder.id} {...props} />}
       {editLabels && (
         <LabelEditor uid={props.uid} pid={props.pid} labels={props.labels} onClose={() => setEditLabels(false)} />
       )}
